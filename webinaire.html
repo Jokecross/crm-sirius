@@ -2007,6 +2007,21 @@ main:has(#viewDash:not([hidden])) > .page-head{display:none}
 .fact-barre{margin-bottom:12px}
 .fact-barre select{padding:9px 12px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--navy);font:700 13px var(--f-body)}
 
+/* ============ MON PLANNING (sales) ============ */
+.mp-grille{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;margin-bottom:14px}
+.mp-c{display:flex;flex-direction:column;gap:2px;padding:10px 12px;border-radius:14px;border:1px solid var(--line);background:var(--card);text-align:left;font-family:var(--f-body);color:var(--navy);min-height:62px}
+.mp-c .h{font-family:var(--f-title);font-size:17px;font-weight:800;font-variant-numeric:tabular-nums}
+.mp-c small{font-size:12px;font-weight:700;color:var(--muted);display:flex;align-items:center;gap:6px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.mp-c.libre{background:var(--tint);border:1px dashed var(--line-strong)}
+.mp-c.libre small{color:var(--green)}
+.mp-c.libre.passe small{color:var(--muted)}
+.mp-c.pris{cursor:pointer;box-shadow:var(--shadow-sm)}
+.mp-c.pris:hover{border-color:var(--line-strong)}
+.mp-c.passe{opacity:.45}
+.mp-c.du{box-shadow:0 0 0 2px var(--red)}
+.mp-vide{margin-top:4px}
+@media (max-width:620px){ .mp-grille{grid-template-columns:repeat(2,minmax(0,1fr))} }
+
 /* ============ MES CHIFFRES (sales) ============ */
 .moi-hero{background:var(--solid);color:var(--on-solid);border-radius:20px;padding:18px 20px;margin-bottom:10px;display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap}
 .moi-hero .k{font-size:10.5px;font-weight:800;letter-spacing:.11em;text-transform:uppercase;opacity:.7}
@@ -2261,7 +2276,7 @@ const VUES = [
   ['equipe', 'Réglages',    'Le lien, la grille des créneaux, les messages et l’équipe',
    '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>'],
 ];
-const ADMIN_SEUL = ['planning', 'chiffres', 'appels', 'equipe'];
+const ADMIN_SEUL = ['chiffres', 'appels', 'equipe'];
 
 /* Le résultat de l'appel, avec les mêmes noms que dans le CRM. Une vente
    Base44 se note directement par sa formule. */
@@ -2610,7 +2625,7 @@ function dessiner(){
   if (vue === 'relances') afficherRelances();
   if (vue === 'factures') afficherFactures();
   if (vue === 'moi' && !admin) afficherMoi();
-  if (vue === 'planning' && admin) afficherPlanning();
+  if (vue === 'planning') afficherPlanning();
   if (vue === 'chiffres' && admin) afficherChiffres();
   if (vue === 'appels' && admin) afficherAppels();
   if (vue === 'dispos') afficherDispos();
@@ -3299,6 +3314,7 @@ $('planningZone').addEventListener('click', (e) => {
 let planDefile = null;
 
 function afficherPlanning(){
+  if (!admin) return afficherMonPlanning();
   const jours = joursCampagne(), now = Date.now();
   if (!jours.length){ $('planningZone').innerHTML = '<div class="empty">Réglages du webinaire introuvables.</div>'; return; }
   if (!planJour || !jours.includes(planJour)) planJour = jours.includes(jourDe(now)) ? jourDe(now) : jours[0];
@@ -3369,6 +3385,50 @@ function afficherPlanning(){
     else if (now > d0 && now < d1) zone.scrollLeft = Math.max(0, x(now) - 220);
     planDefile = planJour;
   }
+}
+
+/* ---------------- Mon planning (sales) ----------------
+   Tous ses créneaux du jour choisi : les libres, et les appels réservés
+   (un clic ouvre la fiche). Heure de Paris. */
+function afficherMonPlanning(){
+  const jours = joursCampagne(), now = Date.now();
+  if (!jours.length){ $('planningZone').innerHTML = '<div class="empty">Réglages du webinaire introuvables.</div>'; return; }
+  const moi = me.user_id, fen = (reglages.duree_min + (reglages.pause_min || 0)) * MIN, pas = PAS();
+  const dansJour = (j) => { const [a, b] = bornesJour(j); return (t) => t >= a && t < b; };
+  const compte = (j) => { const f = dansJour(j);
+    const rv = rdvs.filter(r => r.sales_id === moi && r.issue !== 'annule' && f(new Date(r.debut).getTime()));
+    const lib = dispos.filter(d => d.user_id === moi && f(d.t) && d.t > now && !rv.some(r => Math.abs(new Date(r.debut).getTime() - d.t) < fen));
+    return { rv, lib }; };
+  if (!planJour || !jours.includes(planJour)){
+    const prochain = jours.find(j => compte(j).lib.length || compte(j).rv.some(r => new Date(r.debut).getTime() + pas > now));
+    planJour = jours.includes(jourDe(now)) ? jourDe(now) : prochain || jours[0];
+  }
+  const f = dansJour(planJour);
+  const rv = rdvs.filter(r => r.sales_id === moi && r.issue !== 'annule' && f(new Date(r.debut).getTime()));
+  const occupe = (t) => rv.some(r => Math.abs(new Date(r.debut).getTime() - t) < fen);
+  const libres = dispos.filter(d => d.user_id === moi && f(d.t) && !occupe(d.t)).map(d => ({ t: d.t }));
+  const items = [...libres, ...rv.map(r => ({ t: new Date(r.debut).getTime(), r }))].sort((a, b) => a.t - b.t);
+  const libresFutur = libres.filter(x => x.t > now).length;
+  const totLibres = jours.reduce((n, j) => n + compte(j).lib.length, 0);
+  $('pageSous').textContent = `Tes créneaux, heure de Paris · un appel de ${reglages.appel_min || reglages.duree_min} min toutes les ${reglages.duree_min} min · ${totLibres} encore libre${totLibres > 1 ? 's' : ''} sur le challenge`;
+  const carte = (x) => {
+    if (!x.r) return `<div class="mp-c libre ${x.t < now ? 'passe' : ''}"><span class="h">${hm(x.t)}</span><small>${x.t < now ? 'Passé, non réservé' : 'Libre'}</small></div>`;
+    const r = x.r, st = statutDe(r), du = msgsDus(r, now).length;
+    return `<button type="button" class="mp-c pris ${x.t + pas < now && r.issue !== 'a_venir' ? 'passe' : ''} ${du ? 'du' : ''}" data-id="${r.id}">
+      <span class="h">${hm(x.t)}</span><small style="color:var(--navy)">${echap(nomComplet(r))}</small>
+      <small><i class="pastille s-${st}"></i>${LIBELLE[st] || st}${du ? ' · message à envoyer' : ''}</small></button>`;
+  };
+  $('planningZone').innerHTML = `
+    <div class="pl-jours">${jours.map(j => { const c = compte(j);
+      return `<button type="button" class="filtre ${j === planJour ? 'on' : ''}" data-plan-jour="${j}">${nomJour(j)} · ${c.rv.length} pris · ${c.lib.length} libre${c.lib.length > 1 ? 's' : ''}</button>`; }).join('')}</div>
+    <div class="contexte">
+      ${ctx('Mes créneaux ce jour', items.length)}
+      ${ctx('Appels réservés', rv.length)}
+      ${ctx('Encore libres', libresFutur, libresFutur ? 'ctx--cash' : '')}
+    </div>
+    ${items.length ? `<div class="mp-grille">${items.map(carte).join('')}</div>`
+      : `<div class="empty mp-vide"><span class="big">🗓️</span>Tu n’as aucune dispo ce jour-là.</div>`}
+    <button type="button" class="auto-btn" data-aller="dispos">Modifier mes dispos</button>`;
 }
 
 /* ---------------- Tableau de bord (admins) ----------------
