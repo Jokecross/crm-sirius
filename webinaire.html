@@ -2071,6 +2071,7 @@ a.c-tel:hover{text-decoration:underline}
 .db-surv button b{min-width:120px;font-size:13.5px;color:var(--navy)}
 .db-surv button span{flex:1;font-size:13px;font-weight:700;color:var(--red)}
 .db-surv button em{font-style:normal;font-size:12px;font-weight:800;color:var(--muted)}
+.entonnoir.cinq{grid-template-columns:repeat(5,minmax(0,1fr))}
 .entonnoir{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:var(--card);border:1px solid var(--line);border-radius:18px;overflow:hidden;margin-bottom:10px}
 .et{padding:16px 18px;border-right:1px solid var(--line)}
 .et:last-child{border-right:0}
@@ -2109,6 +2110,11 @@ a.c-tel:hover{text-decoration:underline}
   .entonnoir{grid-template-columns:repeat(2,minmax(0,1fr))}
   .et:nth-child(2){border-right:0}
   .et:nth-child(-n+2){border-bottom:1px solid var(--line)}
+  .entonnoir.cinq{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .entonnoir.cinq .et:first-child{grid-column:1 / -1;border-right:0}
+  .entonnoir.cinq .et:nth-child(2){border-right:1px solid var(--line)}
+  .entonnoir.cinq .et:nth-child(3){border-right:0;border-bottom:1px solid var(--line)}
+  .entonnoir.cinq .et:nth-child(4){border-right:1px solid var(--line)}
   .et .v{font-size:28px}
   .taux-grille{grid-template-columns:repeat(3,minmax(0,1fr))}
   .db-surv button{flex-wrap:wrap;gap:2px 10px}
@@ -2331,6 +2337,7 @@ let signales = new Set(), signalesPrets = false, rapide = null, triCh = 'ventes'
 let appelsDe = {};                                       // rdv → ses appels Onoff (admin)
 let appels = null, appelsT = 0, filtreAp = 'tous', salesAp = '', focusAp = null;   // onglet Appels (admin)
 let transcriptions = {}, ia = null;
+let visites = null;                                      // visites de /challenge (admin)
 const TITRE = document.title;
 
 /* ---------------- Session (comme le CRM) ---------------- */
@@ -2418,6 +2425,7 @@ async function charger(silencieux = false){
     ]);
     const fa = await api('/rest/v1/webi_factures?select=id,rdv_id,sales_id,file_path,file_name,taille,created_at').catch(() => null);
     if (fa) factures = Object.fromEntries(fa.map(f => [f.rdv_id, f]));
+    if (admin) visites = await api('/rest/v1/rpc/webi_stats_visites', { method:'POST', body:'{}' }).catch(() => visites);
     staff = st || []; sales = new Set((sa || []).map(x => x.user_id)); reglages = rg && rg[0];
     membres = Object.fromEntries((sa || []).map(x => [x.user_id, x]));
     const actifs = (rv || []).filter(x => x.issue !== 'annule').length;
@@ -3495,9 +3503,12 @@ function afficherChiffres(){
     : '<p>Tous les messages sont envoyés, tous les appels passés ont un résultat et toutes les factures sont déposées.</p>'}</div>`;
 
   // 3. L'entonnoir
+  // Les visites de la page de réservation, en tête quand on les a.
+  const V = visites && visites.total ? visites.total : 0, base = V || S.reserves;
   const et = (k, v, sous, cls = '') => `<div class="et ${cls}"><span class="k">${k}</span><span class="v">${v}</span>
-    <div class="barre"><i class="${cls ? 'vert' : ''}" style="width:${S.reserves ? Math.round(v / S.reserves * 100) : 0}%"></i></div><small>${sous}</small></div>`;
-  const entonnoir = `<p class="db-titre">Depuis le début</p><div class="entonnoir">
+    <div class="barre"><i class="${cls ? 'vert' : ''}" style="width:${base ? Math.min(100, Math.round(v / base * 100)) : 0}%"></i></div><small>${sous}</small></div>`;
+  const entonnoir = `<p class="db-titre">Depuis le début</p><div class="entonnoir ${visites ? 'cinq' : ''}">
+    ${visites ? et('Visites de la page', V, `<b>${pct(S.reserves, V)}</b> réservent un appel`) : ''}
     ${et('Appels réservés', S.reserves, `<b>${S.avenir}</b> à venir · ${annules} annulé${annules > 1 ? 's' : ''}`)}
     ${et('Appels passés', S.traites, `résultat noté · <b>${S.noter}</b> à noter`)}
     ${et('Présents', S.presents, `présence <b>${pct(S.presents, S.traites)}</b>`)}
@@ -3526,7 +3537,10 @@ function afficherChiffres(){
     const [a, b] = bornesJour(j);
     const l = actifs.filter(r => { const t = new Date(r.debut).getTime(); return t >= a && t < b; });
     const c = dispos.filter(d => d.t >= a && d.t < b).length, s = stats(l, now);
+    const vj = visites ? Object.entries(visites.par_heure || {}).filter(([h]) => jourDe(new Date(h).getTime()) === j).reduce((t, [, n]) => t + n, 0) : null;
     return ligneCh(nomJour(j), l.length, c, `/ ${c} créneaux · ${pct(l.length, c)}`)
+      + (vj !== null ? (() => { const rj = actifs.filter(r => jourDe(new Date(r.created_at).getTime()) === j).length;
+          return `<p class="ch-sous">ce jour-là : ${vj} visite${vj > 1 ? 's' : ''} de la page → ${rj} réservation${rj > 1 ? 's' : ''} · <b>${pct(rj, vj)}</b></p>`; })() : '')
       + `<p class="ch-sous">${s.traites ? `présence ${pct(s.presents, s.traites)} · ${s.ventes} vente${s.ventes > 1 ? 's' : ''} · closing ${pct(s.ventes, s.presents)}` : 'pas encore d’appel passé'}</p>`;
   }).join('');
 
@@ -3572,6 +3586,14 @@ function afficherChiffres(){
   actifs.forEach(r => { const u = r.utm || {}; const k = [u.utm_source, u.utm_campaign].filter(Boolean).join(' · ') || r.source || 'Direct'; src[k] = (src[k] || 0) + 1; });
   const sources = Object.entries(src).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, n]) => ligneCh(echap(k), n, actifs.length, pct(n, actifs.length))).join('');
   const vide = '<p class="recal-note">Aucune réservation pour l’instant.</p>';
+  // Visites par source → réservations de cette source
+  const libSrc = (k) => k === 'direct' || k === 'webinaire-challenge' ? 'Direct / lien du live' : k.replace(/^webinaire-challenge:/, '');
+  const resaSrc = {};
+  actifs.forEach(r => { const k = libSrc(r.source || 'direct'); resaSrc[k] = (resaSrc[k] || 0) + 1; });
+  const visSrc = {};
+  Object.entries((visites && visites.par_source) || {}).forEach(([k, n]) => { const l = libSrc(k); visSrc[l] = (visSrc[l] || 0) + n; });
+  const visitesSrc = Object.entries(visSrc).sort((a, b) => b[1] - a[1]).slice(0, 8)
+    .map(([k, n]) => ligneCh(echap(k), n, V, `visites · ${resaSrc[k] || 0} résa · ${pct(resaSrc[k] || 0, n)}`)).join('');
 
   // 6. Les sales
   const taux_ = (a, b) => b ? Math.round(a / b * 100) : -1;
@@ -3602,6 +3624,7 @@ function afficherChiffres(){
       <div class="ch-carte"><h3>Budget annoncé sur la page → ventes</h3>${budget}</div>
       <div class="ch-carte"><h3>Réservations par heure</h3>${arrivees || vide}</div>
       <div class="ch-carte"><h3>Sources</h3>${sources || vide}</div>
+      ${visites ? `<div class="ch-carte"><h3>Visites de la page par source → réservations</h3>${visitesSrc || '<p class="recal-note">Aucune visite pour l’instant.</p>'}</div>` : ''}
     </div>
     <p class="ch-h3">Les sales · clique sur une colonne pour trier, sur un nom pour voir ses appels</p>
     <div class="dispo-planning-zone"><table class="rap-table">
