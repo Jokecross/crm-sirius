@@ -2048,6 +2048,9 @@ a.c-tel:hover{text-decoration:underline}
 .db-pouls{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 0 0 rgba(63,122,82,.5);animation:pouls 2s infinite}
 @keyframes pouls{70%{box-shadow:0 0 0 7px rgba(63,122,82,0)}100%{box-shadow:0 0 0 0 rgba(63,122,82,0)}}
 .db-live{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin-bottom:10px}
+.db-live.db-argent{grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:6px}
+.db-detail{display:flex;flex-wrap:wrap;gap:6px 16px;margin:0 2px 14px;font-size:12.5px;font-weight:600;color:var(--muted)}
+.db-detail b{color:var(--navy)}
 .db-live.six{grid-template-columns:repeat(6,minmax(0,1fr))}
 .db-t{display:block;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:11px 13px;box-shadow:var(--shadow-sm);cursor:pointer;font-family:var(--f-body);color:var(--navy)}
 .db-t:hover{border-color:var(--line-strong)}
@@ -2107,6 +2110,8 @@ a.c-tel:hover{text-decoration:underline}
 @media (max-width:959px){
   .db-live{grid-template-columns:repeat(2,minmax(0,1fr))}
   .db-live .db-t:last-child{grid-column:1 / -1}
+  .db-live.db-argent{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .db-live.db-argent .db-t:last-child{grid-column:auto}
   .entonnoir{grid-template-columns:repeat(2,minmax(0,1fr))}
   .et:nth-child(2){border-right:0}
   .et:nth-child(-n+2){border-bottom:1px solid var(--line)}
@@ -2310,6 +2315,9 @@ const statutDe = (r) => r.issue === 'base44' ? (r.formule || 'yearly') : r.issue
 const versIssue = (s) => FORMULES.includes(s) ? { issue:'base44', formule:s } : { issue:s, formule:null };
 /* Commission du sales par vente Base44, en dollars. Skool : pas de commission fixée ici. */
 const COMMISSION = { monthly: 15, yearly: 20, yearly_builder: 50 };
+// Ce que l'équipe touche par vente (en $), avant de payer la commission du sales.
+const ENCAISSE = { monthly: 250, yearly: 250, yearly_builder: 460 };
+const encaisseRdv = (r) => r.issue === 'base44' ? (ENCAISSE[r.formule || 'yearly'] || 0) : 0;
 const commissionRdv = (r) => r.issue === 'base44' ? (COMMISSION[r.formule || 'yearly'] || 0) : 0;
 const dollars = (n) => `${Number(n).toLocaleString('fr-FR')} $`;
 const BUDGET = { oui: 'Budget oui', plus_tard: 'Plus tard', non: 'Budget non' };
@@ -3642,6 +3650,19 @@ function afficherChiffres(){
     ${tuile('Créneaux libres', libres, 'encore réservables · planning', libres ? '' : 'rouge', 'planning')}
   </div>`;
 
+  // 1 bis. L'argent : ventes, ce qu'on touche, ce qu'on reverse aux sales.
+  const ventesL = actifs.filter(r => r.issue === 'base44');
+  const encaisse = ventesL.reduce((t, r) => t + encaisseRdv(r), 0), commSales = ventesL.reduce((t, r) => t + commissionRdv(r), 0);
+  const jourAuj = jourDe(now), ventesAuj = ventesL.filter(r => jourDe(new Date(r.issue_at || r.debut).getTime()) === jourAuj);
+  const detailF = ['yearly_builder', 'yearly', 'monthly'].map(f => { const n = ventesL.filter(r => (r.formule || 'yearly') === f).length;
+    return `<span><b>${n}</b> ${LIBELLE[f]} × ${dollars(ENCAISSE[f])} = <b>${dollars(n * ENCAISSE[f])}</b></span>`; }).join('');
+  const argent = `<p class="db-titre">Ventes et argent · depuis le début</p><div class="db-live db-argent">
+    ${tuile('Ventes', ventesL.length, `${ventesAuj.length} aujourd’hui${S.skool ? ` · + ${S.skool} Skool` : ''}`, 'vert', 'ventes')}
+    ${tuile('Récupéré', dollars(encaisse), 'ce qu’on touche sur les ventes', 'vert', 'ventes')}
+    ${tuile('Commissions sales', dollars(commSales), 'à reverser aux sales', '', 'ventes')}
+    ${tuile('Reste pour nous', dollars(encaisse - commSales), 'récupéré − commissions', 'vert', 'ventes')}
+  </div><p class="db-detail">${detailF}</p>`;
+
   // 2. Qui est en retard
   const retards = [...sales].map(u => { const l = actifs.filter(r => r.sales_id === u);
       return { u, dus: l.reduce((s, r) => s + msgsDus(r, now).length, 0), noter: l.filter(r => aNoter(r, now)).length,
@@ -3766,7 +3787,7 @@ function afficherChiffres(){
     <td class="num ${o.retard ? 'alerte' : ''}">${o.retard || '—'}</td>`;
   const T = { ...S, libres, retard: S.dus + S.noter, tNoshow: taux_(S.noshow, S.traites), tPresence: taux_(S.presents, S.traites), tClosing: taux_(S.ventes, S.presents) };
 
-  $('chiffresZone').innerHTML = `${live}${surv}${entonnoir}${taux}
+  $('chiffresZone').innerHTML = `${live}${argent}${surv}${entonnoir}${taux}
     <div class="ch-grille">
       ${resultats}
       <div class="ch-carte"><h3>Par jour : remplissage et résultats</h3>${jours}</div>
