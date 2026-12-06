@@ -111,7 +111,7 @@ async function contexte(a: Record<string, any>): Promise<string> {
     const [v] = r.ok ? await r.json() : []
     if (v) {
       lignes.push(`Prospect : ${v.prenom}.`)
-      if (v.budget) lignes.push(`Réponse du prospect sur la page (« prêt à investir 50 € minimum par mois ») : ${v.budget}.`)
+      if (v.budget) lignes.push(`Réponse du prospect sur la page (« prêt à investir un budget de 50 € minimum pour l’outil IA du challenge ») : ${v.budget}.`)
       if (v.issue && v.issue !== 'a_venir') lignes.push(`Résultat noté par le sales dans le CRM : ${v.issue}${v.formule ? ' (' + v.formule + ')' : ''}.`)
       if (v.note) lignes.push(`Notes du sales : ${String(v.note).slice(0, 1000)}`)
     }
