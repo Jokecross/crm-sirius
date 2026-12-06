@@ -2255,6 +2255,12 @@ a.c-tel:hover{text-decoration:underline}
 <div class="scrim" id="scrim"></div>
 <aside class="panel" id="panel" role="dialog" aria-modal="true"></aside>
 <div class="toast" id="toast"></div>
+<div class="enr-barre" id="enrBarre" hidden>
+  <span class="enr-point" aria-hidden="true"></span>
+  <span class="enr-qui" id="enrQui">—</span>
+  <span class="enr-temps num" id="enrTemps">0:00</span>
+  <button type="button" class="enr-stop" id="enrStop">Terminer</button>
+</div>
 
 <script>
 const SUPABASE_URL = 'https://mmpazpnzkmianenkfyiv.supabase.co';
@@ -2855,6 +2861,7 @@ function ouvrirPanneau(id, force = {}){
   const r = rdvs.find(x => x.id === id); if (!r) return;
   ouvert = id;
   delete appelsDe[id];                                     // les appels arrivés depuis
+  delete enrDe[id];                                        // et ses enregistrements
   const rt = r.relance_at ? new Date(r.relance_at).getTime() : null;
   brouillon = { statut: force.statut || statutDe(r), note: r.note || '', sales: r.sales_id,
     rlType: force.mode || r.relance_type || 'message', rlJour: rt ? cle(rt) : '', rlHeure: rt ? hm(rt) : '' };
@@ -2925,6 +2932,11 @@ function dessinerPanneau(r){
         <p class="num" style="margin:8px 0 0;font-size:12.5px;color:var(--muted);font-weight:600">${echap(r.telephone)}${r.email ? ' · ' + echap(r.email) : ''}</p>
       </div>
 
+      <div class="bloc">
+        <div class="bloc-t">Enregistrement de l'appel</div>
+        <div id="p-enr">${blocEnregistrement(r)}</div>
+      </div>
+
       ${blocMessages(r)}
 
       ${admin ? `<div class="bloc">
@@ -2961,6 +2973,124 @@ function dessinerPanneau(r){
       <button class="btn" type="button" data-save>Enregistrer</button>
     </div>`;
 }
+
+/* ============================================================
+   ENREGISTREMENT D'APPEL — comme dans le CRM de base.
+   Une page web n'a pas accès à la ligne téléphonique : elle capte le
+   micro. Le sales met son téléphone en haut-parleur et lance
+   l'enregistrement sur l'ordinateur ; les deux voix passent par là.
+   L'enregistrement continue fiche fermée : un bandeau le rappelle en bas.
+   ============================================================ */
+let enregistreur = null, enrMorceaux = [], enrRdv = null, enrDebut = 0, enrChrono = null;
+const enrDe = {};                                        // rdv → ses enregistrements
+const mmss = (s) => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+
+function blocEnregistrement(r){
+  const l = enrDe[r.id];
+  if (l === undefined){ enrDe[r.id] = 'charge'; chargerEnregistrements(r.id); }
+  const enCours = enregistreur && enrRdv && enrRdv.id === r.id;
+  const liste = Array.isArray(l) ? l.map(a => `
+    <div class="enr-item">
+      <span class="quand">${jourHeure(a.created_at)}
+        <small>${a.duree_s ? mmss(a.duree_s) : '—'}${a.taille ? ' · ' + poids(a.taille) : ''}${admin && a.sales_id !== me.user_id ? ' · ' + echap(nomDe(a.sales_id)) : ''}</small></span>
+      <button type="button" class="enr-ecouter" data-enr-ecouter="${echap(a.file_path)}">Écouter</button>
+      <button type="button" class="enr-x" data-enr-suppr="${a.id}" title="Supprimer" aria-label="Supprimer">✕</button>
+    </div>`).join('') : '';
+  return (enCours
+    ? `<button type="button" class="enr-lancer" data-enr-stop><span class="rond"></span> Enregistrement en cours — terminer</button>`
+    : `<button type="button" class="enr-lancer" data-enr-start ${enregistreur ? 'disabled' : ''}><span class="rond"></span> Enregistrer l'appel</button>`)
+    + liste;
+}
+function redessinerEnr(id){
+  const z = $('p-enr'), r = rdvs.find(x => x.id === id);
+  if (z && r && ouvert === id) z.innerHTML = blocEnregistrement(r);
+}
+async function chargerEnregistrements(id){
+  try {
+    enrDe[id] = await api(`/rest/v1/webi_enregistrements?rdv_id=eq.${id}&select=id,sales_id,file_path,duree_s,taille,created_at&order=created_at.desc`);
+  } catch { enrDe[id] = []; }
+  redessinerEnr(id);
+}
+
+async function demarrerEnregistrement(r){
+  if (enregistreur) return toast('Un enregistrement est déjà en cours.', true);
+  if (!navigator.mediaDevices || !window.MediaRecorder) return toast('Ce navigateur ne sait pas enregistrer. Essaie Chrome.', true);
+  let flux;
+  try {
+    flux = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true } });
+  } catch { return toast('Micro refusé. Autorise-le dans les réglages du navigateur.', true); }
+
+  // De la parole : un débit modeste suffit et garde les fichiers légers.
+  const options = { audioBitsPerSecond: 32000 };
+  if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) options.mimeType = 'audio/webm;codecs=opus';
+  else if (MediaRecorder.isTypeSupported('audio/mp4')) options.mimeType = 'audio/mp4';
+
+  enrMorceaux = []; enrRdv = r; enrDebut = Date.now();
+  enregistreur = new MediaRecorder(flux, options);
+  enregistreur.ondataavailable = (e) => { if (e.data.size) enrMorceaux.push(e.data); };
+  enregistreur.onstop = () => { flux.getTracks().forEach(t => t.stop()); televerserEnregistrement(); };
+  enregistreur.start(1000);                              // un morceau par seconde : rien ne se perd
+
+  $('enrQui').textContent = nomComplet(r);
+  $('enrTemps').textContent = '0:00';
+  $('enrBarre').hidden = false;
+  clearInterval(enrChrono);
+  enrChrono = setInterval(() => { $('enrTemps').textContent = mmss((Date.now() - enrDebut) / 1000); }, 500);
+  window.addEventListener('beforeunload', avertirEnregistrement);   // fermer l'onglet perdrait tout
+  redessinerEnr(r.id);
+}
+function avertirEnregistrement(e){ e.preventDefault(); e.returnValue = ''; }
+function arreterEnregistrement(){
+  if (!enregistreur) return;
+  clearInterval(enrChrono);
+  $('enrBarre').hidden = true;
+  window.removeEventListener('beforeunload', avertirEnregistrement);
+  enregistreur.stop();                                   // la suite dans onstop
+  enregistreur = null;
+}
+async function televerserEnregistrement(){
+  const r = enrRdv, duree = Math.round((Date.now() - enrDebut) / 1000);
+  enrRdv = null;
+  const bloc = new Blob(enrMorceaux, { type: enrMorceaux[0] ? enrMorceaux[0].type : 'audio/webm' });
+  enrMorceaux = [];
+  if (r) redessinerEnr(r.id);
+  if (!r || bloc.size < 2000) return toast('Enregistrement trop court, rien de gardé.', true);
+
+  toast('Envoi de l’enregistrement…');
+  const ext = bloc.type.includes('mp4') ? 'm4a' : 'webm';
+  const chemin = `${me.user_id}/${r.id}-${Date.now()}.${ext}`;
+  try {
+    await api(`/storage/v1/object/appels-webinaire/${chemin}`, { method: 'POST', headers: { 'Content-Type': bloc.type || 'audio/webm' }, body: bloc });
+    await api('/rest/v1/webi_enregistrements', { method: 'POST', headers: { 'Prefer': 'return=minimal' },
+      body: JSON.stringify({ rdv_id: r.id, sales_id: me.user_id, file_path: chemin, duree_s: duree, taille: bloc.size }) });
+    toast(`Appel enregistré · ${mmss(duree)}`);
+  } catch (err) {
+    toast('L’enregistrement n’a pas pu être envoyé : ' + String(err.message || err).slice(0, 120), true);
+  }
+  await chargerEnregistrements(r.id);
+}
+async function ecouterEnregistrement(bouton){
+  bouton.disabled = true;
+  try {
+    const d = await api(`/storage/v1/object/sign/appels-webinaire/${bouton.dataset.enrEcouter.split('/').map(encodeURIComponent).join('/')}`, { method: 'POST', body: JSON.stringify({ expiresIn: 3600 }) });
+    const lecteur = document.createElement('audio');
+    lecteur.controls = true; lecteur.preload = 'auto'; lecteur.style.cssText = 'display:block;flex:1;min-width:0;height:34px';
+    lecteur.src = `${SUPABASE_URL}/storage/v1${d.signedURL}`;
+    bouton.replaceWith(lecteur); lecteur.play().catch(() => {});
+  } catch { bouton.disabled = false; toast("L'enregistrement n'a pas pu être ouvert.", true); }
+}
+async function supprimerEnregistrement(id){
+  const a = Object.values(enrDe).flat().find(x => x && x.id === id); if (!a) return;
+  if (!confirm('Supprimer cet enregistrement ? Il ne sera pas récupérable.')) return;
+  try {
+    await api(`/rest/v1/webi_enregistrements?id=eq.${id}`, { method: 'DELETE' });
+    await api(`/storage/v1/object/appels-webinaire/${a.file_path}`, { method: 'DELETE' }).catch(() => {});
+    toast('Enregistrement supprimé.');
+  } catch (err) { toast('Suppression impossible : ' + err.message, true); }
+  const rid = Object.keys(enrDe).find(k => Array.isArray(enrDe[k]) && enrDe[k].some(x => x.id === id));
+  if (rid) await chargerEnregistrements(rid);
+}
+$('enrStop').addEventListener('click', arreterEnregistrement);
 
 /* Les appels Onoff du prospect : rattachés par son numéro (admin seulement). */
 const STATUT_APPEL = { ANSWERED: 'Décroché', MISSED_CALL: 'Pas de réponse', BUSY: 'Occupé', WRONG_NUMBER: 'Mauvais numéro', VMS: 'Messagerie', UNKNOWN: 'Statut inconnu' };
@@ -3098,6 +3228,12 @@ $('panel').addEventListener('click', async (e) => {
   if (va){ focusAp = va.dataset.voirAnalyse; filtreAp = 'tous'; salesAp = ''; return allerA('appels'); }
   const ecoute = e.target.closest('[data-ecouter]');
   if (ecoute) return ecouter(ecoute);
+  if (e.target.closest('[data-enr-start]')) return demarrerEnregistrement(r);
+  if (e.target.closest('[data-enr-stop]'))  return arreterEnregistrement();
+  const enrEc = e.target.closest('[data-enr-ecouter]');
+  if (enrEc) return ecouterEnregistrement(enrEc);
+  const enrX = e.target.closest('[data-enr-suppr]');
+  if (enrX) return supprimerEnregistrement(Number(enrX.dataset.enrSuppr));
   const copie = e.target.closest('[data-msg-copier]');
   if (copie){
     const m = MESSAGES.find(x => x.cle === copie.dataset.msgCopier);
