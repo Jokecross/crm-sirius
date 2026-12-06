@@ -3270,6 +3270,20 @@ $('panel').addEventListener('click', async (e) => {
     save.disabled = true; save.textContent = 'Enregistrement…';
     try {
       garderBrouillon();
+      // Une heure choisie dans « Recaler » mais pas validée : « Enregistrer »
+      // la recale aussi, sinon l'appel restait à l'ancienne heure.
+      let recale = false;
+      if (recal && recal.id === r.id && recal.choix){
+        const corps = { p_rdv: r.id, p_debut: new Date(recal.choix).toISOString() };
+        if (recal.sales !== r.sales_id) corps.p_sales = recal.sales;
+        await api('/rest/v1/rpc/webi_recaler', { method:'POST', body: JSON.stringify(corps) });
+        const frais = await api(`/rest/v1/webi_rdv?id=eq.${r.id}&select=*`);
+        if (frais && frais[0]) Object.assign(r, frais[0]);
+        if (!dispos.some(d => d.user_id === r.sales_id && d.t === recal.choix)) dispos.push({ user_id: r.sales_id, t: recal.choix });
+        rdvs.sort((a, b) => new Date(a.debut) - new Date(b.debut));
+        recal = null; recale = true;
+        if (brouillon.statut !== 'a_rappeler') brouillon.statut = statutDe(r);
+      }
       const champs = { ...versIssue(brouillon.statut), note: $('p-notes').value.trim() || null };
       if (brouillon.statut === 'a_rappeler'){
         if (!brouillon.rlJour || !brouillon.rlHeure) throw new Error('Choisis le jour et l’heure de la relance.');
@@ -3278,13 +3292,14 @@ $('panel').addEventListener('click', async (e) => {
       }
       const res = await api(`/rest/v1/webi_rdv?id=eq.${r.id}`, { method:'PATCH', headers:{ Prefer:'return=representation' }, body: JSON.stringify(champs) });
       if (res && res[0]) Object.assign(r, res[0]); else Object.assign(r, champs);
-      const nouveau = $('p-sales') ? $('p-sales').value : r.sales_id;
+      const nouveau = $('p-sales') && !recale ? $('p-sales').value : r.sales_id;
       if (nouveau !== r.sales_id){
         await api('/rest/v1/rpc/webi_reattribuer', { method:'POST', body: JSON.stringify({ p_rdv: r.id, p_sales: nouveau }) });
         r.sales_id = nouveau;
       }
       nbConnu = rdvs.filter(x => x.issue !== 'annule').length;
-      toast(r.issue === 'base44' ? (factures[r.id] ? '💰 Vente enregistrée' : '💰 Vente enregistrée · dépose la facture dans Factures') : 'Enregistré');
+      toast(r.issue === 'base44' ? (factures[r.id] ? '💰 Vente enregistrée' : '💰 Vente enregistrée · dépose la facture dans Factures')
+        : recale ? `🔁 Appel recalé ${fJourNom.format(new Date(r.debut))} à ${hm(r.debut)} · envoie la nouvelle confirmation` : 'Enregistré');
       fermerPanneau();
       dessiner();
     } catch (ex) { toast(ex.message, true); save.disabled = false; save.textContent = 'Enregistrer'; }
