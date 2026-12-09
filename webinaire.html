@@ -2224,6 +2224,21 @@ a.c-tel:hover{text-decoration:underline}
       <div class="rows" id="rows"></div>
     </section>
 
+    <!-- ---- Opt-in : inscrits du live sans appel, à appeler ---- -->
+    <section id="viewOptin" hidden>
+      <div class="contexte" id="opContexte"></div>
+      <div class="toolbar">
+        <div class="search">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+          <input type="search" id="opSearch" placeholder="Rechercher un nom, un numéro, un e-mail…">
+        </div>
+        <select id="opPortee" hidden aria-label="Sales"></select>
+      </div>
+      <div class="filtres" id="opFiltres"></div>
+      <div class="thead w-thead" id="opThead"></div>
+      <div class="rows" id="opRows"></div>
+    </section>
+
     <!-- ---- Planning (admins) ---- -->
     <section id="viewPlanning" hidden><div id="planningZone"></div></section>
 
@@ -2276,6 +2291,8 @@ const LIEN_PUBLIC = 'https://www.iamoneyclub-starter.com/challenge';
 const VUES = [
   ['rdv',    'Rendez-vous', 'Les appels réservés après le webinaire, du plus proche au plus lointain',
    '<path d="M3 7a2 2 0 012-2h14a2 2 0 012 2v12a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><path d="M16 3v4M8 3v4M3 11h18"/><path d="M12 14v3l2 1"/>'],
+  ['optin',  'Opt-in',      'Les inscrits du live sans appel réservé : c’est toi qui les appelles',
+   '<path d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/>'],
   ['relances', 'Relances',  'Tes follow-up : qui relancer, quand et comment',
    '<path d="M3 12a9 9 0 109-9"/><path d="M3 4v5h5"/><path d="M12 7v5l3 2"/>'],
   ['moi',    'Mes chiffres', 'Tes résultats sur le challenge et tes commissions',
@@ -2310,6 +2327,12 @@ const STATUTS = [
   ['annule',         'Annulé'],
 ];
 const LIBELLE = Object.fromEntries(STATUTS);
+// Un opt-in n'a pas de rendez-vous : on l'appelle, il décroche ou pas.
+const LIBELLE_OPTIN = { a_venir: 'À appeler', pas_venu: 'Pas de réponse' };
+const libDe = (r, s = statutDe(r)) => (r.optin && LIBELLE_OPTIN[s]) || LIBELLE[s] || s;
+// « 01:45:12 » → « 1 h 45 »
+const tempsLive = (r) => { const t = ((r.optin_infos || {}).temps_live || '').split(':').map(Number);
+  if (t.length < 2 || t.some(isNaN)) return ''; return t[0] ? `${t[0]} h ${String(t[1]).padStart(2, '0')}` : `${t[1]} min`; };
 const FORMULES = ['monthly', 'yearly', 'yearly_builder'];
 const statutDe = (r) => r.issue === 'base44' ? (r.formule || 'yearly') : r.issue;
 const versIssue = (s) => FORMULES.includes(s) ? { issue:'base44', formule:s } : { issue:s, formule:null };
@@ -2345,6 +2368,12 @@ const nomComplet = (r) => [r.prenom, r.nom].filter(Boolean).join(' ');
 
 let session = null, me = null, admin = false;
 let staff = [], sales = new Set(), membres = {}, reglages = null, rdvs = [], dispos = [];
+/* Les opt-in : des inscrits du live confiés à un sales, sans heure d'appel
+   (webi_rdv.optin, supabase/38). À part des appels réservés : ni planning,
+   ni messages de rappel, ni statistiques de présence ou de closing. */
+let optins = [], filtreOp = 'a_venir', rechercheOp = '', porteeOp = '';
+const trouver = (id) => rdvs.find(x => x.id === id) || optins.find(x => x.id === id);
+const tousLes = () => rdvs.concat(optins);
 let vue = 'rdv', filtre = 'a_venir', recherche = '', portee = '', dispoPour = null, nbConnu = null;
 let ouvert = null, brouillon = null, ajoutOuvert = null, recal = null, planJour = null;
 let signales = new Set(), signalesPrets = false, rapide = null, triCh = 'ventes';
@@ -2442,13 +2471,13 @@ async function charger(silencieux = false){
     if (admin) visites = await api('/rest/v1/rpc/webi_stats_visites', { method:'POST', body:'{}' }).catch(() => visites);
     staff = st || []; sales = new Set((sa || []).map(x => x.user_id)); reglages = rg && rg[0];
     membres = Object.fromEntries((sa || []).map(x => [x.user_id, x]));
-    const actifs = (rv || []).filter(x => x.issue !== 'annule').length;
+    const actifs = (rv || []).filter(x => x.issue !== 'annule' && !x.optin).length;
     if (silencieux && nbConnu !== null && actifs > nbConnu){
       const t = actifs - nbConnu === 1 ? '📅 Nouvel appel réservé' : `📅 ${actifs - nbConnu} nouveaux appels réservés`;
       if (admin) toast(t); else alerter(t, 'Envoie la confirmation depuis le CRM');
     }
     nbConnu = actifs;
-    rdvs = rv || []; dispos = (dp || []).map(x => ({ user_id: x.user_id, t: new Date(x.debut).getTime() }));
+    rdvs = (rv || []).filter(x => !x.optin); optins = (rv || []).filter(x => x.optin); dispos = (dp || []).map(x => ({ user_id: x.user_id, t: new Date(x.debut).getTime() }));
     $('appError').hidden = true;
     dessiner();
   } catch (ex) {
@@ -2510,7 +2539,7 @@ const quandRelance = (t, now = Date.now()) => {
   return (k === cle(now) ? 'aujourd’hui' : k === demainDe(now) ? 'demain' : fJourNom.format(new Date(t)) + ' ' + fDateCourte.format(new Date(t))) + ' à ' + hm(t);
 };
 // Les relances de l'utilisateur (toutes, pour un admin) dont l'heure est passée.
-const relancesDues = (now) => rdvs.filter(r => r.issue === 'a_rappeler' && r.relance_at && new Date(r.relance_at) <= now && (admin || r.sales_id === me.user_id));
+const relancesDues = (now) => tousLes().filter(r => r.issue === 'a_rappeler' && r.relance_at && new Date(r.relance_at) <= now && (admin || r.sales_id === me.user_id));
 function texteMsg(m, r){
   const modele = (reglages && reglages['msg_' + m.cle]) || MODELES[m.cle];
   return modele.replaceAll('{prenom}', (r.prenom || '').trim()).replaceAll('{sales}', prenomDe(r.sales_id))
@@ -2519,6 +2548,7 @@ function texteMsg(m, r){
 /* fait : envoyé · du : c'est l'heure · prevu : plus tard · rate : l'heure est
    passée sans envoi · inutile : appel traité, ou réservé trop tard pour ce rappel. */
 function etatMsg(m, r, now = Date.now()){
+  if (r.optin) return { etat:'inutile' };
   if (r[m.col]) return { etat:'fait', quand: new Date(r[m.col]).getTime() };
   if (r.issue !== 'a_venir') return { etat:'inutile' };
   const debut = new Date(r.debut).getTime(), pose = new Date(r.recale_at || r.created_at).getTime();
@@ -2606,7 +2636,7 @@ function construireNav(){
     <button class="nav-item ${id === vue ? 'on' : ''}" data-vue="${id}" aria-label="${lib}">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ico}</svg>
       <span class="nav-lib">${lib}</span>
-      ${id === 'rdv' ? '<span class="nav-count" id="cnt-rdv"></span>' : id === 'relances' ? '<span class="nav-count" id="cnt-relances"></span>' : id === 'factures' ? '<span class="nav-count" id="cnt-factures"></span>' : ''}
+      ${id === 'rdv' ? '<span class="nav-count" id="cnt-rdv"></span>' : id === 'optin' ? '<span class="nav-count" id="cnt-optin"></span>' : id === 'relances' ? '<span class="nav-count" id="cnt-relances"></span>' : id === 'factures' ? '<span class="nav-count" id="cnt-factures"></span>' : ''}
       <span class="nav-bulle">${lib}</span>
     </button>`).join('');
   $('navMob').innerHTML = vs.map(([id, lib, , ico]) => `
@@ -2633,17 +2663,19 @@ function dessiner(){
   const def = VUES.find(v => v[0] === vue);
   $('pageTitre').textContent = def[1]; $('mobTitle').textContent = def[1];
   $('horsEquipe').hidden = dansEquipe;
-  for (const [id, sec] of [['rdv', 'viewRdv'], ['relances', 'viewRelances'], ['moi', 'viewMoi'], ['factures', 'viewFactures'], ['planning', 'viewPlanning'], ['chiffres', 'viewChiffres'], ['appels', 'viewAppels'], ['dispos', 'viewDispos'], ['equipe', 'viewEquipe']])
+  for (const [id, sec] of [['rdv', 'viewRdv'], ['optin', 'viewOptin'], ['relances', 'viewRelances'], ['moi', 'viewMoi'], ['factures', 'viewFactures'], ['planning', 'viewPlanning'], ['chiffres', 'viewChiffres'], ['appels', 'viewAppels'], ['dispos', 'viewDispos'], ['equipe', 'viewEquipe']])
     $(sec).hidden = !dansEquipe || vue !== id;
   const sesDispos = dispos.some(d => d.user_id === me.user_id && d.t > Date.now());
   $('rappelDispos').hidden = !(sales.has(me.user_id) && !sesDispos && vue === 'rdv');
   const aVenir = rdvs.filter(r => r.issue === 'a_venir' && (admin || r.sales_id === me.user_id) && new Date(r.fin) > Date.now()).length;
   const c = $('cnt-rdv'); if (c) c.textContent = aVenir || '';
+  const co = $('cnt-optin'); if (co) co.textContent = optins.filter(r => r.issue === 'a_venir' && (admin || r.sales_id === me.user_id)).length || '';
   const cr = $('cnt-relances'); if (cr) cr.textContent = relancesDues(Date.now()).length || '';
   const cf = $('cnt-factures'); if (cf) cf.textContent = facturesManquantes().filter(r => admin || r.sales_id === me.user_id).length || '';
   signaler();
   if (!dansEquipe){ $('pageSous').textContent = ''; return; }
   if (vue === 'rdv') afficherRdv();
+  if (vue === 'optin') afficherOptin();
   if (vue === 'relances') afficherRelances();
   if (vue === 'factures') afficherFactures();
   if (vue === 'moi' && !admin) afficherMoi();
@@ -2722,6 +2754,11 @@ function actionsRdv(r, now){
       + `<button type="button" class="act" data-act="msg" data-cle="${du.cle}" title="Déjà envoyé">✓ Déjà fait</button>`;
   }
   const choix = '<button type="button" class="act vente" data-act="vente">💰 Vente</button><button type="button" class="act" data-act="non">✕ Pas de vente</button>';
+  if (r.optin && (r.issue === 'a_venir' || r.issue === 'pas_venu'))
+    return `<a class="act appel" href="tel:${tel}" data-act="tel">📞 ${r.issue === 'pas_venu' ? 'Rappeler' : 'Appeler'}</a>`
+      + `<a class="act wa" href="https://wa.me/${waDe(r)}" target="_blank" rel="noopener" data-act="tel">💬 WhatsApp</a>`
+      + (r.issue === 'a_venir' ? '<button type="button" class="act" data-act="res" data-v="pas_venu">Pas de réponse</button>' : '')
+      + '<button type="button" class="act" data-act="suivi">Follow up</button>' + choix;
   if (r.issue === 'a_venir' && now >= debut)
     return '<button type="button" class="act" data-act="res" data-v="pas_venu">No-show</button><button type="button" class="act" data-act="suivi">Follow up</button>' + choix;
   if (r.issue === 'a_rappeler'){
@@ -2822,13 +2859,81 @@ function afficherRdv(){
   $('rows').innerHTML = html;
 }
 
+/* ---------------- Opt-in ----------------
+   Les inscrits du live qui n'ont pas réservé d'appel, confiés à un sales :
+   il les appelle, puis note le résultat comme pour un appel (follow-up,
+   vente, facture, commission). Les plus longtemps restés sur le live d'abord. */
+const FILTRES_OP = [['a_venir', 'À appeler', 's-a_venir'], ['pas_venu', 'Pas de réponse', 's-pas_venu'], ['a_rappeler', 'Follow Up', 's-a_rappeler'],
+                    ['ventes', 'Ventes', 's-monthly'], ['traites', 'Traités', 's-refus'], ['tous', 'Tous', '']];
+$('opFiltres').addEventListener('click', (e) => { const b = e.target.closest('[data-filtre-op]'); if (!b) return; filtreOp = b.dataset.filtreOp; rapide = null; afficherOptin(); });
+$('opSearch').addEventListener('input', (e) => { rechercheOp = e.target.value.trim().toLowerCase(); afficherOptin(); });
+$('opPortee').addEventListener('change', (e) => { porteeOp = e.target.value; afficherOptin(); });
+$('opRows').addEventListener('click', clicAction);
+const secLive = (r) => { const t = ((r.optin_infos || {}).temps_live || '').split(':').map(Number); return t.length === 3 && !t.some(isNaN) ? t[0] * 3600 + t[1] * 60 + t[2] : 0; };
+function afficherOptin(){
+  if (admin){
+    $('opPortee').hidden = false;
+    const avec = [...new Set(optins.map(r => r.sales_id))];
+    $('opPortee').innerHTML = `<option value="">Toute l'équipe</option>` + avec.sort((a, b) => nomDe(a).localeCompare(nomDe(b)))
+      .map(u => `<option value="${u}" ${u === porteeOp ? 'selected' : ''}>${echap(nomDe(u))} · ${optins.filter(r => r.sales_id === u).length}</option>`).join('');
+  }
+  const now = Date.now();
+  const base = optins.filter(r => r.issue !== 'annule' && (admin ? !porteeOp || r.sales_id === porteeOp : r.sales_id === me.user_id))
+    .sort((a, b) => secLive(b) - secLive(a));
+  const n = (f) => base.filter(f).length;
+  const ventes = n(r => r.issue === 'base44');
+  $('opContexte').innerHTML =
+    ctx('Opt-in', base.length) +
+    ctx('À appeler', n(r => r.issue === 'a_venir'), n(r => r.issue === 'a_venir') ? 'ctx--alert' : '') +
+    ctx('Follow Up', n(r => r.issue === 'a_rappeler')) +
+    ctx('Ventes Base44', ventes, 'ctx--cash');
+  const compte = { a_venir: n(r => r.issue === 'a_venir'), pas_venu: n(r => r.issue === 'pas_venu'), a_rappeler: n(r => r.issue === 'a_rappeler') };
+  $('opFiltres').innerHTML = FILTRES_OP.map(([k, l, p]) => `<button type="button" class="filtre ${filtreOp === k ? 'on' : ''}" data-filtre-op="${k}">${p ? `<i class="${p}"></i>` : ''}${l}${compte[k] ? ` (${compte[k]})` : ''}</button>`).join('');
+  $('opThead').innerHTML = admin
+    ? '<div></div><div>Personne</div><div>Téléphone</div><div>Sales</div><div>Résultat</div><div>Pays</div><div style="justify-self:end">Sur le live</div>'
+    : '<div></div><div>Personne</div><div>Téléphone</div><div>À faire</div><div>Résultat</div><div style="justify-self:end">Sur le live</div>';
+
+  let liste = base;
+  if (filtreOp === 'a_venir' || filtreOp === 'pas_venu' || filtreOp === 'a_rappeler') liste = base.filter(r => r.issue === filtreOp);
+  if (filtreOp === 'ventes') liste = base.filter(r => r.issue === 'base44' || r.issue === 'skool');
+  if (filtreOp === 'traites') liste = base.filter(r => !['a_venir', 'pas_venu', 'a_rappeler'].includes(r.issue));
+  if (rechercheOp) liste = liste.filter(r => [r.prenom, r.nom, r.email, r.telephone].join(' ').toLowerCase().includes(rechercheOp));
+
+  $('pageSous').textContent = (admin ? (porteeOp ? `Les opt-in de ${prenomDe(porteeOp)}` : "Les opt-in de toute l'équipe") : 'Des inscrits du live sans appel réservé : appelle-les, puis note le résultat')
+    + ' · ' + liste.length + ' opt-in';
+  if (!liste.length){
+    $('opRows').innerHTML = `<div class="empty"><span class="big">🙋</span>${base.length ? (filtreOp === 'a_venir' ? 'Tout le monde a été appelé. 👌' : 'Personne ne correspond.')
+      : 'Aucun opt-in pour l’instant. Quand on t’en confie, ils arrivent ici.'}</div>`;
+    return;
+  }
+  $('opRows').innerHTML = liste.map(r => {
+    const s = statutDe(r), inf = r.optin_infos || {}, tl = tempsLive(r);
+    const tags = (inf.pays ? `<span class="tag-w">${echap(inf.pays)}</span>` : '')
+      + (r.issue === 'a_rappeler' ? (r.relance_at
+          ? `<span class="tag-w relance ${new Date(r.relance_at) <= now ? 'retard' : ''}">${r.relance_type === 'appel' ? '📞' : '💬'} ${new Date(r.relance_at) <= now ? 'Relance à faire' : 'Relance ' + quandRelance(r.relance_at, now)}</span>`
+          : '<span class="tag-w relance retard">Relance à planifier</span>') : '');
+    return `
+    <article class="row w-row ${ouvert === r.id ? 'sel' : ''}" data-id="${r.id}">
+      <div class="avatar">${echap(initiales(r))}</div>
+      <div class="c-lead"><b>${echap(nomComplet(r))}</b>${tags}</div>
+      <div class="c-meta">${admin
+        ? `<span class="c-tel num">${echap(r.telephone)}</span><span class="c-setter">${echap(nomDe(r.sales_id))}</span>`
+        : `<a class="c-tel num" href="tel:${echap(telDe(r))}" data-act="tel">${echap(r.telephone)}</a>`}</div>
+      ${admin ? '' : `<div class="w-act">${actionsRdv(r, now)}</div>`}
+      <div class="c-statut"><i class="pastille s-${s}"></i><span>${libDe(r, s)}</span></div>
+      ${admin ? `<div class="c-budget">${echap(inf.pays || '—')}</div>` : ''}
+      <div class="heure num"><span class="rdv-quand">${tl || '—'}</span><span class="age">${echap(inf.source || '')}</span></div>
+    </article>`;
+  }).join('');
+}
+
 // Noter le résultat sans ouvrir la fiche.
 async function noterVite(r, s){
   const champs = versIssue(s);
   try {
     const res = await api(`/rest/v1/webi_rdv?id=eq.${r.id}`, { method:'PATCH', headers:{ Prefer:'return=representation' }, body: JSON.stringify(champs) });
     if (res && res[0]) Object.assign(r, res[0]); else Object.assign(r, champs);
-    toast(r.issue === 'base44' ? `💰 Vente ${LIBELLE[s]} · +${COMMISSION[s] || 0} $ · dépose la facture dans Factures` : `Noté : ${LIBELLE[s]} · ${r.prenom}`);
+    toast(r.issue === 'base44' ? `💰 Vente ${LIBELLE[s]} · +${COMMISSION[s] || 0} $ · dépose la facture dans Factures` : `Noté : ${libDe(r, s)} · ${r.prenom}`);
   } catch (ex) { toast(ex.message, true); }
   dessiner();
 }
@@ -2838,7 +2943,7 @@ function clicAction(e){
   const row = e.target.closest('[data-id]'); if (!row) return;
   const act = e.target.closest('[data-act]');
   if (act){
-    const r = rdvs.find(x => x.id === row.dataset.id); if (!r) return;
+    const r = trouver(row.dataset.id); if (!r) return;
     const a = act.dataset.act;
     if (a === 'msg') return void cocherMsg(r, act.dataset.cle, true).then(() => dessiner());   // le lien s'ouvre aussi
     if (a === 'vente' || a === 'non'){ rapide = { id: r.id, type: a }; return dessiner(); }
@@ -2866,7 +2971,7 @@ async function poserRelance(r, t, mode){
   dessiner();
 }
 function ouvrirPanneau(id, force = {}){
-  const r = rdvs.find(x => x.id === id); if (!r) return;
+  const r = trouver(id); if (!r) return;
   ouvert = id;
   delete appelsDe[id];                                     // les appels arrivés depuis
   delete enrDe[id];                                        // et ses enregistrements
@@ -2877,6 +2982,7 @@ function ouvrirPanneau(id, force = {}){
   dessinerPanneau(r);
   $('panel').classList.add('on'); $('scrim').classList.add('on');
   if (vue === 'rdv') afficherRdv();
+  else if (vue === 'optin') afficherOptin();
 }
 function fermerPanneau(redessiner = true){
   ouvert = null; brouillon = null; recal = null;
@@ -2922,12 +3028,13 @@ function dessinerPanneau(r){
   $('panel').innerHTML = `
     <div class="panel-head">
       <div class="avatar">${echap(initiales(r))}</div>
-      <div class="t"><b>${echap(nomComplet(r))}</b><span>Réservé le ${jourHeure(r.created_at)}${source ? ' · ' + echap(source) : ''}</span></div>
+      <div class="t"><b>${echap(nomComplet(r))}</b><span>${r.optin ? 'Opt-in confié le' : 'Réservé le'} ${jourHeure(r.created_at)}${source ? ' · ' + echap(source) : ''}</span></div>
       <button class="panel-close" data-fermer aria-label="Fermer">✕</button>
     </div>
     <div class="panel-body">
       <div class="bloc">
-        <div class="rdv-fiche"><b>📅 Appel réservé : ${echap(momentRdv(r.debut))}</b><span>${quand}Heure de Paris${r.recale_de ? ` · recalé (prévu au départ ${echap(momentRdv(r.recale_de))})` : ''}</span></div>
+        ${r.optin ? `<div class="rdv-fiche"><b>🙋 Opt-in · inscrit au live, sans appel réservé</b><span>${[tempsLive(r) ? 'Resté ' + tempsLive(r) + ' sur le live' : '', (r.optin_infos || {}).pays, (r.optin_infos || {}).source].filter(Boolean).map(echap).join(' · ')}${tempsLive(r) ? ' · ' : ''}c’est toi qui l’appelles</span></div>`
+        : `<div class="rdv-fiche"><b>📅 Appel réservé : ${echap(momentRdv(r.debut))}</b><span>${quand}Heure de Paris${r.recale_de ? ` · recalé (prévu au départ ${echap(momentRdv(r.recale_de))})` : ''}</span></div>`}
       </div>
 
       <div class="bloc">
@@ -2945,18 +3052,18 @@ function dessinerPanneau(r){
         <div id="p-enr">${blocEnregistrement(r)}</div>
       </div>
 
-      ${blocMessages(r)}
+      ${r.optin ? '' : blocMessages(r)}
 
-      ${admin ? `<div class="bloc">
+      ${admin && !r.optin ? `<div class="bloc">
         <div class="bloc-t">Sa réponse sur la page</div>
         <p class="reponse">Prêt à investir un budget de 50 € minimum : ${r.budget ? BUDGET_LONG[r.budget] : '—'}</p>
       </div>
-      ${blocAppels(r)}` : ''}
+      ${blocAppels(r)}` : admin ? blocAppels(r) : ''}
 
       <div class="bloc">
         <div class="bloc-t">Résultat de l'appel</div>
         <div class="statuts">
-          ${STATUTS.map(([v, lab]) => `<button type="button" class="st ${brouillon.statut === v ? 'on' : ''}" data-st="${v}"><i class="pastille s-${v}"></i>${lab}</button>`).join('')}
+          ${STATUTS.map(([v]) => `<button type="button" class="st ${brouillon.statut === v ? 'on' : ''}" data-st="${v}"><i class="pastille s-${v}"></i>${libDe(r, v)}</button>`).join('')}
         </div>
       </div>
       ${blocRelance()}
@@ -2969,7 +3076,7 @@ function dessinerPanneau(r){
         </div>
       </div>` : ''}
 
-      ${blocRecaler(r)}
+      ${r.optin ? '' : blocRecaler(r)}
 
       <div class="bloc">
         <div class="bloc-t">Notes d'appel</div>
@@ -3010,7 +3117,7 @@ function blocEnregistrement(r){
     + liste;
 }
 function redessinerEnr(id){
-  const z = $('p-enr'), r = rdvs.find(x => x.id === id);
+  const z = $('p-enr'), r = trouver(id);
   if (z && r && ouvert === id) z.innerHTML = blocEnregistrement(r);
 }
 async function chargerEnregistrements(id){
@@ -3119,7 +3226,7 @@ async function chargerAppels(id){
   try {
     appelsDe[id] = await api(`/rest/v1/webi_appels?rdv_id=eq.${id}&select=id,evenement,sales_nom,sens,statut,debut,duree_s,audio_url,audio_path,audio_erreur,bilan,bilan_statut&order=debut.asc`);
   } catch { appelsDe[id] = null; }
-  const b = $('p-appels'), r = rdvs.find(x => x.id === id);
+  const b = $('p-appels'), r = trouver(id);
   if (b && r && ouvert === id) b.outerHTML = blocAppels(r);
 }
 function blocAppels(r){
@@ -3209,13 +3316,13 @@ async function cocherMsg(r, cle, oui){
 
 $('panel').addEventListener('change', (e) => {
   if (e.target.id !== 'p-recal-sales' || !recal) return;
-  const r = rdvs.find(x => x.id === ouvert); if (!r) return;
+  const r = trouver(ouvert); if (!r) return;
   garderBrouillon(); recal.sales = e.target.value; recal.choix = null; dessinerPanneau(r);
 });
 
 $('panel').addEventListener('click', async (e) => {
   if (e.target.closest('[data-fermer]')) return fermerPanneau();
-  const r = rdvs.find(x => x.id === ouvert); if (!r) return;
+  const r = trouver(ouvert); if (!r) return;
   const st = e.target.closest('[data-st]');
   if (st){
     garderBrouillon();
@@ -3625,6 +3732,7 @@ $('chiffresZone').addEventListener('click', (e) => {
   const t = e.target.closest('[data-tri]'); if (t){ triCh = t.dataset.tri; return afficherChiffres(); }
   const g = e.target.closest('[data-go]'); if (!g) return;
   if (g.dataset.go === 'planning') return allerA('planning');
+  if (g.dataset.go.startsWith('op:')){ filtreOp = g.dataset.go.slice(3); porteeOp = ''; rechercheOp = ''; $('opSearch').value = ''; rapide = null; return allerA('optin'); }
   if (g.dataset.go === 'factures'){ afficherFactures(); $('factSales').value = g.dataset.sales || ''; return allerA('factures'); }
   filtre = g.dataset.go || 'tous'; portee = g.dataset.sales || ''; recherche = ''; $('search').value = ''; rapide = null;
   allerA('rdv');
@@ -3651,22 +3759,29 @@ function afficherChiffres(){
   </div>`;
 
   // 1 bis. L'argent : ventes, ce qu'on touche, ce qu'on reverse aux sales.
-  const ventesL = actifs.filter(r => r.issue === 'base44');
+  const opActifs = optins.filter(r => r.issue !== 'annule'), So = stats(opActifs, now);
+  const ventesL = actifs.filter(r => r.issue === 'base44').concat(opActifs.filter(r => r.issue === 'base44'));
   const encaisse = ventesL.reduce((t, r) => t + encaisseRdv(r), 0), commSales = ventesL.reduce((t, r) => t + commissionRdv(r), 0);
   const jourAuj = jourDe(now), ventesAuj = ventesL.filter(r => jourDe(new Date(r.issue_at || r.debut).getTime()) === jourAuj);
   const detailF = ['yearly_builder', 'yearly', 'monthly'].map(f => { const n = ventesL.filter(r => (r.formule || 'yearly') === f).length;
     return `<span><b>${n}</b> ${LIBELLE[f]} × ${dollars(ENCAISSE[f])} = <b>${dollars(n * ENCAISSE[f])}</b></span>`; }).join('');
   const argent = `<p class="db-titre">Ventes et argent · depuis le début</p><div class="db-live db-argent">
-    ${tuile('Ventes', ventesL.length, `${ventesAuj.length} aujourd’hui${S.skool ? ` · + ${S.skool} Skool` : ''}`, 'vert', 'ventes')}
+    ${tuile('Ventes', ventesL.length, `${ventesAuj.length} aujourd’hui${So.ventes ? ` · dont ${So.ventes} opt-in` : ''}${S.skool ? ` · + ${S.skool} Skool` : ''}`, 'vert', 'ventes')}
     ${tuile('Récupéré', dollars(encaisse), 'ce qu’on touche sur les ventes', 'vert', 'ventes')}
     ${tuile('Commissions sales', dollars(commSales), 'à reverser aux sales', '', 'ventes')}
     ${tuile('Reste pour nous', dollars(encaisse - commSales), 'récupéré − commissions', 'vert', 'ventes')}
-  </div><p class="db-detail">${detailF}</p>`;
+  </div><p class="db-detail">${detailF}</p>`
+  + (opActifs.length ? `<p class="db-titre">Opt-in · inscrits du live confiés aux sales (hors taux des appels)</p><div class="db-live db-argent">
+    ${tuile('Confiés', opActifs.length, `${So.avenir} pas encore appelé${So.avenir > 1 ? 's' : ''}`, So.avenir ? '' : 'vert', 'op:a_venir')}
+    ${tuile('Joints', So.presents, `${So.noshow} pas de réponse`, '', 'op:traites')}
+    ${tuile('Follow Up', So.follow, 'à relancer', '', 'op:a_rappeler')}
+    ${tuile('Ventes', So.ventes, `${dollars(opActifs.reduce((t, r) => t + encaisseRdv(r), 0))} récupérés · ${pct(So.ventes, So.presents)} des joints`, 'vert', 'op:ventes')}
+  </div>` : '');
 
   // 2. Qui est en retard
   const retards = [...sales].map(u => { const l = actifs.filter(r => r.sales_id === u);
       return { u, dus: l.reduce((s, r) => s + msgsDus(r, now).length, 0), noter: l.filter(r => aNoter(r, now)).length,
-        fact: l.filter(r => r.issue === 'base44' && !factures[r.id]).length }; })
+        fact: l.concat(optins.filter(r => r.sales_id === u)).filter(r => r.issue === 'base44' && !factures[r.id]).length }; })
     .filter(o => o.dus || o.noter || o.fact).sort((a, b) => (b.dus + b.noter + b.fact) - (a.dus + a.noter + a.fact));
   const surv = `<div class="db-surv ${retards.length ? '' : 'ok'}"><h3>${retards.length ? `⚠️ À surveiller · ${retards.length} sales en retard` : '✓ Rien à signaler'}</h3>${retards.length
     ? '<div class="surv-l">' + retards.map(o => `<button type="button" data-go="${o.dus ? 'messages' : o.noter ? 'a_noter' : 'factures'}" data-sales="${o.u}"><b>${echap(nomDe(o.u))}</b><span>${[
@@ -3822,7 +3937,7 @@ function capacite(g){
 /* ============ RELANCES : les follow-up, à l'heure où il faut les relancer ============ */
 function afficherRelances(){
   const now = Date.now();
-  const l = rdvs.filter(r => r.issue === 'a_rappeler' && (admin || r.sales_id === me.user_id));
+  const l = tousLes().filter(r => r.issue === 'a_rappeler' && (admin || r.sales_id === me.user_id));
   const t = (r) => r.relance_at ? new Date(r.relance_at).getTime() : null;
   const ajd = cle(now), dem = demainDe(now);
   const G = [
@@ -3840,7 +3955,7 @@ function afficherRelances(){
     <div class="rl-liste">${liste.map(r => { const tr = t(r), retard = !tr || tr <= now; return `
       <article class="rl-l ${retard ? 'retard' : ''}" data-id="${r.id}">
         <div class="rl-tete"><b>${echap(nomComplet(r))}</b><span class="rl-quand">${tr ? `${r.relance_type === 'appel' ? '📞 Rappel' : '💬 Message'} · ${quandRelance(tr, now)}` : 'Pas de date'}</span></div>
-        <div class="rl-meta"><a href="tel:${echap(telDe(r))}" data-act="tel">${echap(r.telephone)}</a> · appel du ${echap(momentRdv(r.debut))}${admin ? ' · ' + echap(nomDe(r.sales_id)) : ''}</div>
+        <div class="rl-meta"><a href="tel:${echap(telDe(r))}" data-act="tel">${echap(r.telephone)}</a> · ${r.optin ? 'opt-in du live' : 'appel du ' + echap(momentRdv(r.debut))}${admin ? ' · ' + echap(nomDe(r.sales_id)) : ''}</div>
         ${r.note ? `<p class="rl-note">${echap(r.note.length > 160 ? r.note.slice(0, 160) + '…' : r.note)}</p>` : ''}
         <div class="w-act">${actionsRdv(r, now)}</div>
       </article>`; }).join('')}</div>`).join('');
@@ -3851,7 +3966,7 @@ function afficherRelances(){
    Annuel Builder) arrive ici ; le sales dépose la facture (PDF ou photo),
    dans le seau privé « factures-webinaire » (supabase/36). */
 let factures = {}, rdvFacture = null;
-const facturesManquantes = () => rdvs.filter(r => r.issue === 'base44' && !factures[r.id]);
+const facturesManquantes = () => tousLes().filter(r => r.issue === 'base44' && !factures[r.id]);
 const poids = (o) => !o ? '' : o >= 1048576 ? (o / 1048576).toFixed(1).replace('.', ',') + ' Mo' : Math.max(1, Math.round(o / 1024)) + ' Ko';
 function afficherFactures(){
   const sel = $('factSales');
@@ -3859,7 +3974,7 @@ function afficherFactures(){
   if (admin && !sel.options.length)
     sel.innerHTML = `<option value="">Toute l'équipe</option>` + [...sales].sort((a, b) => nomDe(a).localeCompare(nomDe(b))).map(u => `<option value="${u}">${echap(nomDe(u))}</option>`).join('');
   const qui = admin ? sel.value : me.user_id;
-  const ventes = rdvs.filter(r => r.issue === 'base44' && (!qui || r.sales_id === qui))
+  const ventes = tousLes().filter(r => r.issue === 'base44' && (!qui || r.sales_id === qui))
     .sort((a, b) => Date.parse(b.issue_at || b.debut) - Date.parse(a.issue_at || a.debut));
   const dues = ventes.filter(v => !factures[v.id]).length;
   $('pageSous').textContent = ventes.length ? `${ventes.length} vente${ventes.length > 1 ? 's' : ''} · ${dues ? `${dues} facture${dues > 1 ? 's' : ''} à déposer` : 'tout est déposé'}` : 'Une facture de paiement par vente conclue';
@@ -3874,7 +3989,7 @@ function afficherFactures(){
     : '<div class="fact-bandeau fact-bandeau--ok">Toutes les factures sont déposées. ✓</div>';
   $('factListe').innerHTML = ventes.map(v => {
     const f = factures[v.id], sien = v.sales_id === me.user_id;
-    const detail = [LIBELLE[statutDe(v)], 'vendu le ' + jourHeure(v.issue_at || v.debut), 'commission ' + dollars(commissionRdv(v)), admin ? nomDe(v.sales_id) : ''].filter(Boolean).join(' · ');
+    const detail = [LIBELLE[statutDe(v)], v.optin ? 'opt-in' : '', 'vendu le ' + jourHeure(v.issue_at || v.debut), 'commission ' + dollars(commissionRdv(v)), admin ? nomDe(v.sales_id) : ''].filter(Boolean).join(' · ');
     const action = f
       ? `<button type="button" class="fact-a" data-fact-ouvrir="${v.id}">Ouvrir</button>`
         + (sien ? `<button type="button" class="fact-a" data-fact-deposer="${v.id}">Remplacer</button>` : '')
@@ -3893,7 +4008,7 @@ function afficherFactures(){
 $('factSales').addEventListener('change', afficherFactures);
 $('factListe').addEventListener('click', (e) => {
   const b = e.target.closest('[data-fact-ouvrir], [data-fact-suppr], [data-fact-deposer]'); if (!b) return;
-  const v = rdvs.find(x => x.id === (b.dataset.factOuvrir || b.dataset.factSuppr || b.dataset.factDeposer)); if (!v) return;
+  const v = trouver((b.dataset.factOuvrir || b.dataset.factSuppr || b.dataset.factDeposer)); if (!v) return;
   if (b.dataset.factOuvrir) ouvrirFacture(v);
   else if (b.dataset.factSuppr) supprimerFacture(v);
   else { rdvFacture = v; $('factFichier').value = ''; $('factFichier').click(); }
@@ -3952,7 +4067,9 @@ function afficherMoi(){
   if (!classement || now - classementT > 60000){ if (classementT <= now - 60000 || !classementT) chargerClassement(); }
   const miens = rdvs.filter(r => r.sales_id === me.user_id && r.issue !== 'annule');
   const S = stats(miens, now);
-  const parF = Object.fromEntries(FORMULES.map(f => [f, miens.filter(r => r.issue === 'base44' && (r.formule || 'yearly') === f).length]));
+  // Ses opt-in : leurs ventes comptent dans ses commissions, pas dans ses taux d'appels.
+  const mesOp = optins.filter(r => r.sales_id === me.user_id && r.issue !== 'annule'), So = stats(mesOp, now);
+  const parF = Object.fromEntries(FORMULES.map(f => [f, miens.concat(mesOp).filter(r => r.issue === 'base44' && (r.formule || 'yearly') === f).length]));
   const rel = relancesDues(now).length;
   $('pageSous').textContent = `Tes résultats sur le challenge · mis à jour à ${hm(now)}`;
   const tx = (k, a, b, sur, cls = '') => `<div class="tx ${cls}"><span class="k">${k}</span><span class="v num">${pct(a, b)}</span><small>${b ? `${a} sur ${b} ${sur}` : 'pas encore de données'}</small></div>`;
@@ -3971,7 +4088,7 @@ function afficherMoi(){
   }
   $('moiZone').innerHTML = `
     <div class="moi-hero">
-      <div><span class="k">Tes commissions</span><div class="v num">${dollars(S.comm)}</div><small>${S.ventes} vente${S.ventes > 1 ? 's' : ''} Base44${S.skool ? ` · ${S.skool} Skool` : ''}</small></div>
+      <div><span class="k">Tes commissions</span><div class="v num">${dollars(S.comm + So.comm)}</div><small>${S.ventes + So.ventes} vente${S.ventes + So.ventes > 1 ? 's' : ''} Base44${So.ventes ? ` (dont ${So.ventes} opt-in)` : ''}${S.skool + So.skool ? ` · ${S.skool + So.skool} Skool` : ''}</small></div>
       <div class="moi-formules">${[['monthly', 15], ['yearly', 20], ['yearly_builder', 50]].map(([f, c]) => `<span><b>${parF[f]}</b>${LIBELLE[f]} · ${c} $</span>`).join('')}</div>
     </div>
     <div class="db-live six">
@@ -3983,7 +4100,14 @@ function afficherMoi(){
       ${(() => { const fm = facturesManquantes().filter(r => r.sales_id === me.user_id).length;
         return `<button type="button" class="db-t ${fm ? 'rouge' : ''}" data-aller="factures"><span class="k">Factures</span><span class="v num">${fm}</span><small>${fm ? 'à déposer' : 'tout est déposé'}</small></button>`; })()}
     </div>
-    <p class="db-titre">Depuis le début</p>
+    ${mesOp.length ? `<p class="db-titre">Tes opt-in · ${mesOp.length} inscrits du live à appeler</p>
+    <div class="db-live db-argent">
+      <button type="button" class="db-t ${So.avenir ? 'rouge' : 'vert'}" data-aller="optin"><span class="k">À appeler</span><span class="v num">${So.avenir}</span><small>${So.avenir ? 'pas encore appelés' : 'tout le monde est appelé'}</small></button>
+      <button type="button" class="db-t" data-aller="optin"><span class="k">Pas de réponse</span><span class="v num">${So.noshow}</span><small>à rappeler plus tard</small></button>
+      <button type="button" class="db-t" data-aller="relances"><span class="k">Follow Up</span><span class="v num">${So.follow}</span><small>à relancer</small></button>
+      <button type="button" class="db-t vert" data-aller="optin"><span class="k">Ventes</span><span class="v num">${So.ventes}</span><small>${dollars(So.comm)} de commissions</small></button>
+    </div>` : ''}
+    <p class="db-titre">Tes appels réservés · depuis le début</p>
     <div class="entonnoir">
       ${et('Appels réservés', S.reserves, `<b>${S.avenir}</b> à venir`)}
       ${et('Appels passés', S.traites, `<b>${S.noter}</b> à noter`)}
@@ -4012,7 +4136,7 @@ async function chargerTousAppels(){
 function afficherAppels(){
   $('pageSous').textContent = 'Chaque appel enregistré sur Onoff, avec l’analyse de l’IA en dessous';
   if (!appels || Date.now() - appelsT > 20000){ if (!appels) $('appelsZone').innerHTML = '<div class="skel"></div>'; if (appelsT !== -1){ appelsT = -1; chargerTousAppels(); } if (!appels) return; }
-  const rdvDe = Object.fromEntries(rdvs.map(r => [r.id, r]));
+  const rdvDe = Object.fromEntries(tousLes().map(r => [r.id, r]));
   const salesDe = (a) => (rdvDe[a.rdv_id] && rdvDe[a.rdv_id].sales_id) || a.sales_id;
   const tous = appels.filter(a => (a.duree_s ?? 999) >= 60);
   const faits = tous.filter(a => a.bilan_statut === 'fait' && a.bilan);
